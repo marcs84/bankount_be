@@ -1091,9 +1091,12 @@ const fetchAssets = async (req, res) => {
 
     const assets = {};
     const coinRates = await service.getLatestCoinRates(selected_currency);
-    // Gli indirizzi il cui saldo non arriva vengono scartati dopo il ciclo:
-    // toglierli mentre lo si percorre fa scalare i successivi, e quello subito
-    // dopo verrebbe saltato senza che nessuno se ne accorga.
+    // Gli indirizzi il cui saldo non arriva restano nella risposta con saldo
+    // zero. Saltarli li faceva sparire del tutto, e con il fornitore dei saldi
+    // fermo la schermata mostrava "nessun asset" al posto dei conti esistenti:
+    // un guasto di lettura diventava indistinguibile da un portafoglio senza
+    // indirizzi. L'insieme continua a escluderli dai token preferiti, dopo il
+    // ciclo: toglierli mentre lo si percorre farebbe scalare i successivi.
     const senzaSaldo = new Set();
     for (const index in addresses) {
       let balance;
@@ -1111,7 +1114,7 @@ const fetchAssets = async (req, res) => {
           "ERROR"
         );
         senzaSaldo.add(addresses[index].address);
-        continue;
+        balance = 0;
       }
       addresses[index].balance = balance?.balance ?? balance;
       // Vedi `filterAddresses`: il valore esatto viaggia accanto al numero.
