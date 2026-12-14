@@ -566,6 +566,7 @@ const txUtilsForExchangeCoinBetweenSameBc = (cointype, fromAddress, toAddress, a
 };
 
 module.exports = {
+  CATENE_CATALOGO,
   txUtilsForExchangeCoinBetweenSameBc,
 
   getBalance,

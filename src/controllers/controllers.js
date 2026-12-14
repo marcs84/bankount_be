@@ -1522,7 +1522,37 @@ const fetchRangoMetadata = async (req, res) => {
       });
     }
 
-    const chains = blockchains.split(",").map((c) => c.trim().toUpperCase());
+    // Nel sistema convivono due grafie per le stesse catene: `SOL` e `BNB`
+    // negli indirizzi, nelle transazioni e nell'elenco degli asset; `SOLANA`
+    // e `BSC` nel catalogo dei token e in `rango_blockchains`. `ETH` e `BTC`
+    // si scrivono uguali, ed e' per questo che il guasto riguardava solo
+    // Solana e BNB.
+    //
+    // La traduzione c'era gia' in `fetchAssets` e in `getTokenDetails`, ma
+    // non qui: una richiesta con la grafia corta usciva in un `WHERE
+    // blockchain IN ('SOL')` che non corrisponde a niente, e la rotta
+    // rispondeva 200 con lista vuota -- indistinguibile da "questa catena non
+    // ha token". Nell'applicazione le due grafie convivono a cinque righe di
+    // distanza nella stessa funzione, quindi bastava passare la variabile
+    // sbagliata.
+    const GRAFIA_CATALOGO = { SOL: "SOLANA", BNB: "BSC" };
+    const chains = blockchains
+      .split(",")
+      .map((c) => c.trim().toUpperCase())
+      .map((c) => GRAFIA_CATALOGO[c] || c);
+
+    // Una grafia che non si riconosce resta un 200 con lista vuota, perche'
+    // cambiarlo sarebbe un cambio di contratto: ma almeno lascia una traccia,
+    // invece di assomigliare a un catalogo vuoto.
+    const sconosciute = chains.filter((c) => !service.CATENE_CATALOGO.includes(c));
+    if (sconosciute.length) {
+      sysLogger.logToDb(
+        "SYSTEM_EVENT",
+        "controllers.fetchRangoMetadata.unknownChain",
+        { richieste: chains, sconosciute },
+        "WARN"
+      );
+    }
     const offset = (page - 1) * limit;
 
     // Fetch metadata from DB (WITHOUT eurPrice)
