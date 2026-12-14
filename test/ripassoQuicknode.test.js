@@ -168,6 +168,21 @@ test("is on unless somebody turns it off on purpose", async () => {
   delete process.env.QUICKNODE_SWEEP_ENABLED;
 });
 
+test("does not share its slot with the other nightly jobs", () => {
+  // La notte e' piena: catalogo a mezzanotte, salvataggio alle 3:10,
+  // purga dei registri alle 3:30. Due lotti di scritture nello stesso minuto
+  // non servono a nessuno, e il primo valore scelto era proprio quello della
+  // purga.
+  const { RITENZIONE_CRON_PREDEFINITO } = require("../src/admin/adminConfig");
+
+  assert.notEqual(
+    ripassoQuicknode.PIANIFICAZIONE_PREDEFINITA,
+    RITENZIONE_CRON_PREDEFINITO,
+    "il ripasso non deve partire nello stesso minuto della purga dei registri"
+  );
+  assert.notEqual(ripassoQuicknode.PIANIFICAZIONE_PREDEFINITA, "0 0 * * *", "ne' insieme al catalogo");
+});
+
 test("reports the run so that a recovery that stops working can be seen", async () => {
   azzera();
   finto.daRegistrare = ["0xaaa", "0xbbb"];

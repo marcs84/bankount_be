@@ -23,7 +23,17 @@ const { conLucchetto } = require("./lucchetto");
 const NOME_LUCCHETTO = "quicknode:ripasso";
 
 const LIMITE_PREDEFINITO = 200;
-const PIANIFICAZIONE_PREDEFINITA = "30 3 * * *";
+// Le 4:10, perche' la notte e' gia' piena e le 3:30 erano occupate:
+//
+//   00:00         la sincronizzazione del catalogo, la piu' pesante
+//   03:10-03:15   il salvataggio del database (con RandomizedDelaySec=5m)
+//   03:30         la purga dei registri (RITENZIONE_CRON_PREDEFINITO)
+//   04:10         questo
+//
+// Il salvataggio usa --single-transaction, quindi la sua fotografia sarebbe
+// coerente comunque; e' la purga che non ha senso affiancare, perche'
+// scrivono tutte e due a lotti sullo stesso database.
+const PIANIFICAZIONE_PREDEFINITA = "10 4 * * *";
 
 // Se QuickNode e' giu', fallisce il primo come il duecentesimo, e ciascuno
 // costa cinque secondi di scadenza: duecento indirizzi sono un quarto d'ora
