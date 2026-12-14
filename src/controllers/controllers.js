@@ -1265,21 +1265,50 @@ const fetchAssets = async (req, res) => {
         });
 
         if (token.balance && token.balance.balance) {
-          const tokenDetails = await rango.token({ blockchain, address: token.address });
-          if (tokenDetails) {
+          const rispostaRango = await rango.token({ blockchain, address: token.address });
+
+          // Rango risponde con un involucro anche quando non conosce
+          // l'indirizzo: l'oggetto c'e', `token` dentro e' nullo. La guardia
+          // guardava l'involucro, quindi `tokenDetails.token.decimals`
+          // sollevava -- ed era un `throw` dentro il ciclo dei preferiti, che
+          // usciva fino al catch della rotta e faceva rispondere 500 a
+          // **tutta** `/api/assets` per colpa di un preferito solo.
+          //
+          // Con il 500 l'applicazione ripiega sulla sua cache, che in questo
+          // caso e' peggio del niente: mostra i preferiti appena tolti e non
+          // ha quelli appena messi, senza dire che sta ripiegando.
+          const dettaglio = rispostaRango && rispostaRango.token ? rispostaRango.token : null;
+
+          if (dettaglio) {
             // Le unita' base, intere, come Rango le ha risposte. La divisione
             // qui sotto le porta in virgola mobile, e con i diciotto decimali
             // di molti token le ultime cifre non ci stanno: si conservano
             // prima di dividere, non dopo, perche' dopo non esistono piu'.
             token.balance.balance_units = String(token.balance.balance);
-            token.balance.balance_decimals = tokenDetails.token.decimals;
+            token.balance.balance_decimals = dettaglio.decimals;
 
-            token.balance.balance = token.balance.balance / Math.pow(10, tokenDetails.token.decimals);
+            token.balance.balance = token.balance.balance / Math.pow(10, dettaglio.decimals);
+          } else {
+            // Rango non riconosce questo token. Il saldo resta in unita' base
+            // e senza controvalore, ma la rotta risponde: un dato storto
+            // degrada se stesso, non la schermata.
+            //
+            // Si registra perche' quasi sempre vuol dire un indirizzo
+            // sbagliato in `bookmarked_tokens`, non un guasto di Rango, e
+            // prima quel caso non lasciava nessuna traccia.
+            sysLogger.logToDb(
+              "SYSTEM_EVENT",
+              "controllers.fetchAssets.tokenUnknownToRango",
+              { token_symbol: token.symbol, blockchain, address: token.address },
+              "WARN"
+            );
+            token.balance.converted_balance = null;
           }
-          if (selected_currency === "USD" || selected_currency === "usd") {
-            token.balance.converted_balance = tokenDetails.token.usdPrice ? tokenDetails.token.usdPrice * token.balance.balance : null;
-          } else if (selected_currency === "EUR" || selected_currency === "eur") {
-            if (tokenDetails.token.usdPrice) {
+
+          if (dettaglio && (selected_currency === "USD" || selected_currency === "usd")) {
+            token.balance.converted_balance = dettaglio.usdPrice ? dettaglio.usdPrice * token.balance.balance : null;
+          } else if (dettaglio && (selected_currency === "EUR" || selected_currency === "eur")) {
+            if (dettaglio.usdPrice) {
               try {
                 const response = await axios.get(`https://api.frankfurter.app/latest?amount=${token.balance.balance}&from=USD&to=EUR`);
                 token.balance.converted_balance = response.data.rates["EUR"];
