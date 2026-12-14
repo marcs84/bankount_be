@@ -3,6 +3,7 @@ const assert = require("node:assert/strict");
 const crypto = require("crypto");
 
 const { verifySignature, webhookVerifier, captureRawBody } = require("../src/server/webhookAuth");
+const serverErrors = require("../src/server/serverErrors");
 
 const SECRET = "shared-secret-for-tests";
 const BODY = Buffer.from(JSON.stringify({ txId: "0xabc", amount: "1.5" }));
@@ -85,6 +86,7 @@ test("closes the route when no secret is configured", () => {
 
   assert.equal(passed, false, "non deve raggiungere il controller");
   assert.equal(res.statusCode, 503);
+  assert.equal(res.body.code, undefined, "una rotta chiusa per configurazione e' un guasto temporaneo: niente codice");
 });
 
 test("rejects an unsigned request with 401", () => {
@@ -96,6 +98,7 @@ test("rejects an unsigned request with 401", () => {
 
   assert.equal(passed, false);
   assert.equal(res.statusCode, 401);
+  assert.equal(res.body.code, serverErrors.CODICE_FIRMA_NON_VALIDA, "riproporla firmata male dara' lo stesso esito");
 });
 
 test("rejects a forged payload with 401", () => {

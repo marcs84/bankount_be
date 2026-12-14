@@ -68,3 +68,39 @@ test("leaves the client errors untouched, they explain what to correct", () => {
     assert.deepEqual(res.inviato, corpo, `lo stato ${stato} deve conservare il messaggio`);
   }
 });
+
+test("carries the underlying error code to the log and not to the caller", () => {
+  // `internal_code` e' la diagnosi: ER_DUP_ENTRY, ECONNREFUSED, il codice
+  // dell'eccezione che ha fatto fallire la richiesta. Si chiama cosi' e non
+  // `code` apposta, perche' `code` e' il contratto con il chiamante. Prima si
+  // chiamava `code` e non arrivava da nessuna parte: ne' qui ne' al client.
+  registrati.length = 0;
+  const { res } = contesto(500);
+
+  res.json({ result: false, message: "boom", error: "Duplicate entry", internal_code: "ER_DUP_ENTRY" });
+
+  assert.equal(registrati[0].dettaglio.internal_code, "ER_DUP_ENTRY");
+  assert.ok(!("internal_code" in res.inviato), "la diagnosi non deve lasciare il server");
+  assert.deepEqual(res.inviato, { result: false, message: MESSAGGIO_NEUTRO });
+});
+
+test("records a null when there is no underlying code", () => {
+  registrati.length = 0;
+  const { res } = contesto(500);
+
+  res.json({ result: false, message: "boom" });
+
+  assert.equal(registrati[0].dettaglio.internal_code, null);
+});
+
+test("lets a definitive 4xx keep its contract code", () => {
+  // La regola intera in due righe: il 4xx passa con il suo `code` e dice
+  // "non ritentare"; il 500 esce nudo e la mancanza del campo dice "ritenta".
+  const definitivo = contesto(409);
+  definitivo.res.json({ result: false, message: "Wallet id already exists", code: "WALLET_ID_EXISTS" });
+  assert.equal(definitivo.res.inviato.code, "WALLET_ID_EXISTS");
+
+  const temporaneo = contesto(500);
+  temporaneo.res.json({ result: false, message: "boom", internal_code: "ECONNREFUSED" });
+  assert.equal(temporaneo.res.inviato.code, undefined);
+});

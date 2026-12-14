@@ -297,6 +297,15 @@ const convertCoinsToAmount = (coinType, coins, currency, coinRates) => {
   return Number.isFinite(converted) ? converted : null;
 };
 
+// Senza scadenza questa chiamata poteva restare appesa quanto il sistema
+// operativo le concedeva, e la sincronizzazione degli indirizzi la aspetta una
+// volta per indirizzo, in fila. Il client molla dopo dieci secondi: oltre
+// quella soglia il server lavorerebbe per nessuno, continuando intanto a
+// scrivere le righe. Chi non risponde entro cinque secondi viene considerato
+// irraggiungibile, l'indirizzo resta `NOT-SYNCED` e il ritentativo della
+// sincronizzazione successiva se ne rioccupa.
+const SCADENZA_QUICKNODE_MS = 5000;
+
 const storeAddressInQuicknode = async (address) => {
   try {
     const response = await axios.post(
@@ -305,7 +314,10 @@ const storeAddressInQuicknode = async (address) => {
         key: "registered-addresses",
         items: [address],
       },
-      { headers: { Accept: "application/json", "Content-Type": "application/json", "x-api-key": process.env.QUICKNODE_API_KEY } }
+      {
+        headers: { Accept: "application/json", "Content-Type": "application/json", "x-api-key": process.env.QUICKNODE_API_KEY },
+        timeout: SCADENZA_QUICKNODE_MS,
+      }
     );
     if (response.data.code === 200) {
       return true;

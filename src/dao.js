@@ -9,6 +9,10 @@ const { conLucchetto, LucchettoOccupato } = require("./lucchetto");
 // chi scrive la cache e chi la serve, e devono essere le stesse.
 const icone = require("./server/iconaToken");
 
+// I codici che distinguono un fallimento definitivo da uno temporaneo: chi
+// ritenta deve poterlo sapere da un campo e non dal testo di un messaggio.
+const serverErrors = require("./server/serverErrors");
+
 const TOKEN_METADATA_BATCH_SIZE = 500;
 const TOKEN_IMAGE_TIMEOUT_MS = 5000;
 
@@ -546,7 +550,7 @@ const isAddressOwnedByUser = (id_utente, address, cointype) => {
   });
 };
 
-const verifyDevice = (identifier, passkey, device_token, selected_language) => {
+const registraOVerificaDispositivo = (identifier, passkey, device_token, selected_language) => {
   return new Promise((resolve, reject) => {
     connection.getConnection((err, conn) => {
       if (err) return reject(new Error("Failed to acquire DB connection: " + err.message));
@@ -557,7 +561,14 @@ const verifyDevice = (identifier, passkey, device_token, selected_language) => {
           return reject(new Error("Transaction start error: " + err.message));
         }
 
-        const checkQuery = `SELECT * FROM device WHERE identifier = ? AND is_active=1`;
+        // `FOR UPDATE` e non una lettura semplice: la transazione c'era gia' ma
+        // la SELECT non bloccava niente, cosi' due registrazioni simultanee
+        // dello stesso identificativo non si vedevano a vicenda e inserivano
+        // entrambe. Da li' `verifyDeviceDetails`, che risolve solo con
+        // esattamente una riga, risponde 401 su ogni rotta per sempre e il
+        // client non ha rimedio. Riprodotto prima della correzione: dodici
+        // richieste insieme producevano cinque righe attive.
+        const checkQuery = `SELECT * FROM device WHERE identifier = ? AND is_active=1 FOR UPDATE`;
 
         conn.query(checkQuery, [identifier], (error, results) => {
           if (error) {
@@ -611,7 +622,14 @@ const verifyDevice = (identifier, passkey, device_token, selected_language) => {
                 if (insertError) {
                   conn.destroy();
                   const err = new Error("Failed to register device");
-                  err.code = "ER_DUP_ENTRY";
+                  // Il codice vero serve a chi decide se ritentare: due
+                  // registrazioni simultanee dello stesso identificativo si
+                  // bloccano a vicenda sul lucchetto dell'intervallo e una
+                  // delle due esce in stallo, che e' un caso passeggero. Prima
+                  // ogni errore dell'inserimento veniva etichettato
+                  // ER_DUP_ENTRY, e la causa spariva.
+                  err.code = insertError.code || "ER_DUP_ENTRY";
+                  err.causa = insertError.message;
                   return reject(err);
                 }
 
@@ -633,6 +651,35 @@ const verifyDevice = (identifier, passkey, device_token, selected_language) => {
       });
     });
   });
+};
+
+// Due registrazioni simultanee dello stesso identificativo prendono entrambe il
+// lucchetto dell'intervallo -- fra loro sono compatibili -- e poi si scontrano
+// sull'inserimento: una vince, l'altra esce in stallo. L'invariante e' salvo in
+// ogni caso, perche' nessuna riga doppia viene creata, ma senza questo secondo
+// tentativo chi perde riceverebbe un errore per qualcosa che nel frattempo e'
+// riuscito. Al secondo giro la riga c'e' e la registrazione diventa un accesso
+// normale. Un solo ritentativo: se fallisce anche quello non e' contesa.
+const ERRORI_DI_CONTESA = new Set(["ER_LOCK_DEADLOCK", "ER_LOCK_WAIT_TIMEOUT", "ER_DUP_ENTRY"]);
+
+const verifyDevice = async (identifier, passkey, device_token, selected_language) => {
+  try {
+    return await registraOVerificaDispositivo(identifier, passkey, device_token, selected_language);
+  } catch (error) {
+    if (!ERRORI_DI_CONTESA.has(error && error.code)) {
+      throw error;
+    }
+    sysLogger.logToDb(
+      "SYSTEM_EVENT",
+      "dao.verifyDevice.contesa",
+      // Senza l'identificativo: non e' fra le chiavi che `redact` oscura, ma e'
+      // l'identita' di un'installazione, e per capire una contesa bastano il
+      // codice e il momento.
+      { code: error.code, causa: error.causa ?? error.message },
+      "WARN"
+    );
+    return await registraOVerificaDispositivo(identifier, passkey, device_token, selected_language);
+  }
 };
 
 // Lo stesso indirizzo appartiene legittimamente a piu' portafogli dello stesso
@@ -697,11 +744,18 @@ const verifyDeviceDetails = (identifier) => {
   return new Promise((resolve, reject) => {
     connection.query(query, queryParams, (error, results) => {
       if (error) {
-        reject("Failed to retrieve device: " + error.message);
+        // La lettura non e' riuscita: la domanda "questo dispositivo esiste?"
+        // resta senza risposta. Nessun codice, perche' riprovare puo' riuscire.
+        reject(new Error("Failed to retrieve device: " + error.message));
       } else if (results.length === 1) {
         resolve(results);
       } else {
-        reject("Failed to retrieve device");
+        // Zero righe (dispositivo disattivato o mai registrato) oppure piu'
+        // d'una (registrazione corrotta): il dispositivo non e' risolvibile e
+        // riprovare dara' sempre lo stesso esito.
+        const irrisolvibile = new Error("Failed to retrieve device");
+        irrisolvibile.code = serverErrors.CODICE_DISPOSITIVO_NON_RISOLTO;
+        reject(irrisolvibile);
       }
     });
   });
@@ -763,6 +817,23 @@ const updateAddressStatus = (userId, address, status) => {
   });
 };
 
+// `tatumStatus` veniva scritto solo all'inserimento e non lo rileggeva nessuno:
+// un indirizzo registrato mentre QuickNode non rispondeva restava
+// `NOT-SYNCED` per sempre, quindi fuori dalla lista e invisibile ai webhook.
+// Questa e' la via per rimetterlo a posto quando il ritentativo riesce.
+const updateAddressTatumStatus = (userId, addressId, status) => {
+  const query = `UPDATE addresses SET tatumStatus = ? WHERE id = ? AND id_utente = ?`;
+  const queryParams = [status, addressId, userId];
+  return new Promise((resolve, reject) => {
+    connection.query(query, queryParams, (error, results) => {
+      if (error) {
+        return reject(new Error("Failed to update address sync status: " + error.message));
+      }
+      resolve(results);
+    });
+  });
+};
+
 const setUnmatchedAddressesToInactive = (userId, activeAddresses) => {
   const query = `UPDATE addresses SET addressStatus = 'Inactive' WHERE id_utente = ? AND address NOT IN (?)`;
   const queryParams = [userId, activeAddresses];
@@ -780,19 +851,28 @@ const createWallet = async (id, name, wallet_type, is_active, device_id, user_id
   const query = `INSERT INTO wallet(id, name, wallet_type, is_active, device_id, user_id) VALUES (?, ?, ?, ?, ?, ?)`;
   const queryParams = [id, name, wallet_type, is_active, device_id, user_id];
 
-  const existingUserWallets = await getWalletsByUserId(user_id);
-  if (existingUserWallets) {
-    const checkIfNameExists = existingUserWallets.find((wallet) => wallet.name === name);
-    if (checkIfNameExists) {
-      return Promise.reject(new Error("wallet name already exists"));
-    }
-  }
-
+  // Qui c'era un rifiuto se il dispositivo aveva gia' un portafoglio con lo
+  // stesso nome. Non proteggeva nessun vincolo: l'unica chiave univoca della
+  // tabella e' PRIMARY KEY (id), `updateWallet` il nome duplicato lo accetta
+  // da sempre, e l'identita' del portafoglio e' l'id. In compenso faceva due
+  // danni. Primo: un portafoglio creato mentre il server non rispondeva non
+  // poteva piu' essere sincronizzato, perche' ogni tentativo moriva su quel
+  // nome, e per il client era un buco permanente. Secondo: scattando prima
+  // dell'INSERT fondeva due casi diversi -- il nome occupato e il ritentativo
+  // di una creazione gia' riuscita -- nello stesso identico errore, cosi' che
+  // nemmeno il registro del server permetteva di distinguerli.
   return new Promise((resolve, reject) => {
     connection.query(query, queryParams, (error, results) => {
       if (error) {
         if (error.code === "ER_DUP_ENTRY") {
-          return reject(new Error("Wallet name already exists"));
+          // L'unica chiave univoca della tabella e' PRIMARY KEY (id): qui il
+          // duplicato e' l'id, non il nome, e il messaggio diceva il
+          // contrario. E' il caso di chi ritenta una creazione di cui non ha
+          // mai saputo l'esito: il portafoglio c'e' gia', ed e' un fallimento
+          // definitivo, non un guasto da riprovare.
+          const esistente = new Error("Wallet id already exists");
+          esistente.code = serverErrors.CODICE_ID_PORTAFOGLIO_ESISTENTE;
+          return reject(esistente);
         }
         return reject(new Error("Failed to create wallet : " + error.message));
       }
@@ -835,7 +915,9 @@ const updateWalletStatus = async (walletId, status) => {
               return reject(new Error("Failed to update wallet: " + err.message));
             }
             if (result.length <= 1) {
-              return reject(new Error("Atleast 1 wallet should be active"));
+              const ultimo = new Error("Atleast 1 wallet should be active");
+              ultimo.code = serverErrors.CODICE_ULTIMO_PORTAFOGLIO_ATTIVO;
+              return reject(ultimo);
             }
             connection.query(`UPDATE wallet SET is_active = 0 WHERE id = ?`, [walletId], (err, result) => {
               if (err) {
@@ -875,7 +957,9 @@ const updateWallet = async (wallet_id, updates) => {
 
     // If no fields are provided, return an error
     if (setClause.length === 0) {
-      return Promise.reject(new Error("No fields to update"));
+      const nessunCampo = new Error("No fields to update");
+      nessunCampo.code = serverErrors.CODICE_NESSUN_CAMPO;
+      return Promise.reject(nessunCampo);
     }
 
     // Add walletId at the end of the queryParams
@@ -2310,6 +2394,8 @@ module.exports = {
   fetchDappsList,
   fetchTransactionNotification,
   deleteWallets,
+
+  updateAddressTatumStatus,
 
   updateDeviceLanguage,
   udpateDeviceToken,

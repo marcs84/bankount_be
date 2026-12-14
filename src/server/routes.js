@@ -493,6 +493,12 @@ router.get("/.well-known/assetlinks.json", (req, res) => {
  *                     id:
  *                       type: string
  *                       example: "user123"
+ *       400:
+ *         $ref: '#/components/responses/DefinitiveFailure'  # <-- code: BAD_REQUEST (identifier o passkey assenti)
+ *       401:
+ *         $ref: '#/components/responses/DefinitiveFailure'  # <-- code: INVALID_CREDENTIALS (identificativo o passkey errati)
+ *       429:
+ *         $ref: '#/components/responses/RateLimited'        # <-- loginLimiter: 10 tentativi in 15 minuti per identificativo
  *       500:
  *         $ref: '#/components/responses/ServerError'
  */
@@ -822,18 +828,7 @@ router.post("/api/insertTransaction", jsonParser, auth.authenticateToken, contro
  *                         type: string
  *                         example: "Active"
  *       400:
- *         description: Invalid payload format
- *         content:
- *           application/json:
- *             schema:
- *               type: object
- *               properties:
- *                 result:
- *                   type: boolean
- *                   example: false
- *                 message:
- *                   type: string
- *                   example: "Invalid payload format"
+ *         $ref: '#/components/responses/DefinitiveFailure'  # <-- code: BAD_REQUEST (addressList assente o non un elenco)
  *       401:
  *         $ref: '#/components/responses/UnauthorizedError'  # <-- Unauthorized (Missing/Invalid token)
  *       403:
@@ -923,22 +918,13 @@ router.put("/api/sync-address", jsonParser, auth.authenticateToken, resolveDevic
  *                         type: integer
  *                         example: 1
  *       400:
- *         description: Invalid payload format
- *         content:
- *           application/json:
- *             schema:
- *               type: object
- *               properties:
- *                 result:
- *                   type: boolean
- *                   example: false
- *                 message:
- *                   type: string
- *                   example: "Invalid payload format"
+ *         $ref: '#/components/responses/DefinitiveFailure'  # <-- code: BAD_REQUEST (wallet_list assente o non un elenco)
  *       401:
  *         $ref: '#/components/responses/UnauthorizedError'
  *       403:
  *         $ref: '#/components/responses/ForbiddenError'
+ *       409:
+ *         $ref: '#/components/responses/DefinitiveFailure'  # <-- code: WALLET_ID_EXISTS (un id del lotto appartiene gia' a qualcun altro)
  *       500:
  *         $ref: '#/components/responses/ServerError'
  */
@@ -1004,6 +990,8 @@ router.put("/api/sync-wallets", jsonParser, auth.authenticateToken, controllers.
  *         $ref: '#/components/responses/UnauthorizedError'  # <-- Unauthorized (Missing/Invalid token)
  *       403:
  *         $ref: '#/components/responses/ForbiddenError'  # <-- Forbidden (Not enough permissions)
+ *       409:
+ *         $ref: '#/components/responses/DefinitiveFailure'  # <-- code: WALLET_ID_EXISTS (quell'id esiste gia': la creazione era riuscita)
  *       500:
  *         $ref: '#/components/responses/ServerError'  # <-- Server error response
  */
@@ -1060,25 +1048,15 @@ router.post("/api/wallet/new", jsonParser, auth.authenticateToken, resolveDevice
  *                   type: object
  *                   description: The updated wallet object
  *       400:
- *         description: Bad request - wallet_id is required
- *         content:
- *           application/json:
- *             schema:
- *               type: object
- *               properties:
- *                 result:
- *                   type: boolean
- *                   example: false
- *                 message:
- *                   type: string
- *                   example: "wallet_id is required"
- *                 error:
- *                   type: string
- *                   example: "wallet_id is required"
+ *         $ref: '#/components/responses/DefinitiveFailure'  # <-- code: BAD_REQUEST (wallet_id assente) oppure NO_FIELDS (nessun campo da aggiornare)
  *       401:
  *         $ref: '#/components/responses/UnauthorizedError'  # <-- Unauthorized (Missing/Invalid token)
  *       403:
  *         $ref: '#/components/responses/ForbiddenError'  # <-- Forbidden (Not enough permissions)
+ *       404:
+ *         $ref: '#/components/responses/DefinitiveFailure'  # <-- code: NOT_FOUND (il portafoglio non e' di questo dispositivo)
+ *       409:
+ *         $ref: '#/components/responses/DefinitiveFailure'  # <-- code: LAST_ACTIVE_WALLET (un dispositivo deve avere sempre un portafoglio attivo)
  *       500:
  *         $ref: '#/components/responses/ServerError'  # <-- Server error response
  */
@@ -1516,25 +1494,13 @@ router.get("/api/assets", jsonParser, auth.authenticateToken, resolveDevice, con
  *                   type: object
  *                   description: Updated address details
  *       400:
- *         description: Bad request - Invalid parameters.
- *         content:
- *           application/json:
- *             schema:
- *               type: object
- *               properties:
- *                 result:
- *                   type: boolean
- *                   example: false
- *                 message:
- *                   type: string
- *                   example: "Invalid parameters"
- *                 error:
- *                   type: string
- *                   example: "Invalid parameters"
+ *         $ref: '#/components/responses/DefinitiveFailure'  # <-- code: BAD_REQUEST (wallet_id, address_id o address_name assenti)
  *       401:
  *         $ref: '#/components/responses/UnauthorizedError'  # <-- Unauthorized (Missing/Invalid token)
  *       403:
  *         $ref: '#/components/responses/ForbiddenError'  # <-- Forbidden (Not enough permissions)
+ *       404:
+ *         $ref: '#/components/responses/DefinitiveFailure'  # <-- code: NOT_FOUND (l'indirizzo non e' di questo dispositivo)
  *       500:
  *         $ref: '#/components/responses/ServerError'  # <-- Internal server error response
  */

@@ -1,5 +1,9 @@
 const sysLogger = require("../sysLogger");
 
+// `internal_code` porta il codice dell'eccezione sottostante (`ER_DUP_ENTRY`,
+// `ECONNREFUSED`, ...). Si chiama cosi' e non `code` apposta: `code` e' il
+// contratto con il chiamante, questo e' la diagnosi, e finisce solo qui.
+//
 // I controller costruiscono le risposte di errore concatenando il messaggio
 // dell'eccezione: nomi di tabella, frammenti di query e percorsi finivano cosi'
 // al chiamante. Il dettaglio serve a chi gestisce il server, non a chi lo
@@ -23,7 +27,7 @@ const hideInternalErrors = (req, res, next) => {
         status: res.statusCode,
         message: body.message ?? null,
         error: body.error ?? null,
-        code_route: body.code_route ?? null,
+        internal_code: body.internal_code ?? null,
       },
       "ERROR"
     );

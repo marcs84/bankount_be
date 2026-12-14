@@ -1,5 +1,6 @@
 const crypto = require("crypto");
 const sysLogger = require("../sysLogger");
+const serverErrors = require("./serverErrors");
 
 const DEFAULT_ALGORITHM = "sha256";
 const DEFAULT_TOLERANCE_MS = 5 * 60 * 1000;
@@ -68,7 +69,13 @@ function webhookVerifier({ name, secretVar, headerVar, algorithmVar, schemeVar, 
       { reason, ip: req.ip || req.socket.remoteAddress },
       "WARN"
     );
-    return res.status(401).json({ result: false, message: "Invalid signature" });
+    // Definitivo: riproporre la stessa richiesta con la stessa firma non puo'
+    // cambiare l'esito. Il 503 qui sopra, invece, resta senza `code` apposta.
+    return res.status(401).json({
+      result: false,
+      message: "Invalid signature",
+      code: serverErrors.CODICE_FIRMA_NON_VALIDA,
+    });
   };
 
   return (req, res, next) => {

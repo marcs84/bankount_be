@@ -34,6 +34,34 @@ const coinPaprikaAuthConfig = process.env.COINPAPRIKA_USERNAME && process.env.CO
     }
   : {};
 
+// Un fallimento definitivo risponde 4xx e porta un `code`; uno temporaneo resta
+// un 500, che `hideInternalErrors` riduce al messaggio neutro e che percio' non
+// puo' portarne. Chi ritenta distingue i due casi dalla presenza del campo:
+// `code` presente vuol dire che riprovare dara' sempre lo stesso esito.
+const STATO_PER_CODICE = {
+  [serverErrors.CODICE_RICHIESTA_MALFORMATA]: 400,
+  [serverErrors.CODICE_NESSUN_CAMPO]: 400,
+  [serverErrors.CODICE_NON_TROVATO]: 404,
+  [serverErrors.CODICE_ULTIMO_PORTAFOGLIO_ATTIVO]: 409,
+  [serverErrors.CODICE_ID_PORTAFOGLIO_ESISTENTE]: 409,
+};
+
+// Il messaggio viaggia nudo, senza il prefisso con cui i 500 descrivono il
+// punto del codice: questi casi sono costruiti qui, non arrivano dal driver,
+// e uno di loro finisce sotto gli occhi dell'utente.
+const rispostaDefinitiva = (res, error) => {
+  const stato = STATO_PER_CODICE[error && error.code];
+  if (!stato) {
+    return false;
+  }
+  res.status(stato).json({
+    result: false,
+    message: error.message,
+    code: error.code,
+  });
+  return true;
+};
+
 const emailVerification = async (req, res) => {
   try {
     const dati = req.query;
@@ -108,6 +136,16 @@ const syncAddresses = async (req, res) => {
   const addressList = data.addressList;
 
   try {
+    // Un corpo senza `addressList`, o con qualcosa che non e' un elenco,
+    // sollevava leggendo `.length` e usciva come 500: un guasto del server per
+    // una richiesta malformata, che chi ritenta avrebbe riprovato all'infinito.
+    if (!Array.isArray(addressList)) {
+      return res.status(400).json({
+        result: false,
+        message: "Invalid address list provided",
+        code: serverErrors.CODICE_RICHIESTA_MALFORMATA,
+      });
+    }
     if (addressList.length === 0) {
       await dao.setAllAddressesToInactive(userId);
       return res.status(200).json({
@@ -158,6 +196,19 @@ const syncAddresses = async (req, res) => {
         // });
       } else {
         await dao.updateAddressStatus(userId, checkAddress, "Active");
+        // L'indirizzo c'e' ma QuickNode non l'aveva accettato. `tatumStatus`
+        // veniva scritto solo all'inserimento e non lo rileggeva nessuno,
+        // quindi senza questo ritentativo un indirizzo registrato mentre
+        // QuickNode non rispondeva o l'abbonamento era scaduto restava fuori
+        // dalla lista per sempre, e i webhook non lo vedevano mai. Il tentativo
+        // costa una chiamata solo per gli indirizzi rimasti indietro, e se
+        // fallisce di nuovo non cambia niente: la riga resta com'era.
+        if (userAddress.tatumStatus !== "SYNCED") {
+          const registrazioneRipetuta = await service.storeAddressInQuicknode(checkAddress);
+          if (registrazioneRipetuta) {
+            await dao.updateAddressTatumStatus(userId, userAddress.id, "SYNCED");
+          }
+        }
         matchedAddresses.push(checkAddress);
       }
     }
@@ -189,6 +240,7 @@ const syncWallets = async (req, res) => {
       return res.status(400).json({
         result: false,
         message: "Invalid wallet list provided",
+        code: serverErrors.CODICE_RICHIESTA_MALFORMATA,
       });
     }
     const existingWallets = (await dao.getWalletsByDeviceId(userId)) ?? [];
@@ -233,11 +285,23 @@ const syncWallets = async (req, res) => {
       }
     }
 
+    // La risposta elenca i portafogli del dispositivo riletti dal database,
+    // come fa la gemella degli indirizzi. Senza questo elenco il 200 era
+    // identico sia che avesse inserito tutto sia che non avesse inserito
+    // niente, e il client non poteva sapere quali righe il server avesse
+    // davvero conservato, quindi non poteva ritentare le mancanti. Lo swagger
+    // della rotta dichiarava questo campo da sempre.
+    const syncedWallets = (await dao.getWalletsByDeviceId(userId)) ?? [];
+
     return res.status(200).json({
       result: true,
       message: "Wallets synced successfully",
+      data: syncedWallets,
     });
   } catch (error) {
+    if (rispostaDefinitiva(res, error)) {
+      return;
+    }
     return res.status(500).json({
       result: false,
       message: "An error occurred while syncing wallets: " + error.message,
@@ -402,7 +466,7 @@ const deviceLogin = async (req, res) => {
     return res.status(400).json({
       result: false,
       message: "Missing credentials",
-      code_route: serverErrors.ERROR_DEVICE_LOGIN,
+      code: serverErrors.CODICE_RICHIESTA_MALFORMATA,
     });
   }
 
@@ -443,7 +507,7 @@ const deviceLogin = async (req, res) => {
       return res.status(401).json({
         result: false,
         message: "Invalid credentials",
-        code_route: serverErrors.ERROR_DEVICE_LOGIN,
+        code: serverErrors.CODICE_CREDENZIALI_NON_VALIDE,
       });
     }
 
@@ -451,8 +515,7 @@ const deviceLogin = async (req, res) => {
       result: false,
       message: error.message ? error.message : error,
       error: error.message,
-      code_route: serverErrors.ERROR_DEVICE_LOGIN,
-      code: error.code,
+      internal_code: error.code,
     });
   }
 };
@@ -496,8 +559,7 @@ const insertAddress = async (req, res) => {
         result: false,
         message: error.message ? error.message : error,
         error: error.message,
-        code_route: serverErrors.ERROR_CREATE_ADDRESS,
-        code: error.code,
+        internal_code: error.code,
       });
     });
 };
@@ -532,8 +594,7 @@ const insertTransaction = async (req, res) => {
       result: false,
       message: error.message ? error.message : error,
       error: error.message,
-      code_route: serverErrors.ERROR_CREATE_ADDRESS,
-      code: error.code,
+      internal_code: error.code,
     });
   }
 };
@@ -909,6 +970,9 @@ const createNewWallet = async (req, res) => {
     });
   } catch (error) {
     console.log("Error while creating new wallet : ", error);
+    if (rispostaDefinitiva(res, error)) {
+      return;
+    }
     return res.status(500).json({
       result: false,
       message: "Error while creating new wallet : " + error.message,
@@ -920,8 +984,14 @@ const createNewWallet = async (req, res) => {
 const updateWallet = async (req, res) => {
   try {
     const { wallet_id, updates } = req.body;
+    // Lo swagger della rotta ha sempre promesso un 400 qui; l'eccezione usciva
+    // invece come 500, indistinguibile da un guasto vero.
     if (!wallet_id) {
-      throw new Error("wallet_id is required");
+      return res.status(400).json({
+        result: false,
+        message: "wallet_id is required",
+        code: serverErrors.CODICE_RICHIESTA_MALFORMATA,
+      });
     }
     if (!(await dao.isWalletOwnedByDevice(wallet_id, req.device.id))) {
       return notFound(res, "Wallet not found");
@@ -934,6 +1004,9 @@ const updateWallet = async (req, res) => {
       data: { updatedWallet },
     });
   } catch (error) {
+    if (rispostaDefinitiva(res, error)) {
+      return;
+    }
     return res.status(500).json({
       result: false,
       message: "An error occurred while updating wallet : " + error.message,
@@ -1260,6 +1333,15 @@ const fetchAssets = async (req, res) => {
 const updateAddress = async (req, res) => {
   try {
     const { wallet_id, address_id, address_name } = req.body;
+    // Senza questi tre la query usciva in errore e la rotta rispondeva 500,
+    // lasciando credere a un guasto del server. La riga non veniva toccata.
+    if (!wallet_id || !address_id || address_name == null) {
+      return res.status(400).json({
+        result: false,
+        message: "wallet_id, address_id and address_name are required",
+        code: serverErrors.CODICE_RICHIESTA_MALFORMATA,
+      });
+    }
     const data = await dao.updateAddressName(req.device.id, wallet_id, address_id, address_name);
     if (!data) {
       return notFound(res, "Address not found");
