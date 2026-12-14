@@ -26,6 +26,8 @@ const sysLogger = require("./src/sysLogger");
 const { leggiConfigurazione, leggiRitenzione } = require("./src/admin/adminConfig");
 const { costruisciRouter } = require("./src/admin/routes");
 const purgaRegistro = require("./src/admin/purga");
+const ripassoQuicknode = require("./src/ripassoQuicknode");
+const { LucchettoOccupato } = require("./src/lucchetto");
 
 // const { startSolanaCron } = require("./cron/solana-cron");
 // const { startBinanceCron } = require("./cron/binance-cron");
@@ -311,6 +313,39 @@ async function bootstrapServer() {
       console.log(
         `Scadenza del registro attiva: ${ritenzioneRegistro.giorni} giorni, ` +
           `pianificata "${ritenzioneRegistro.cron}"`
+      );
+    }
+
+    // Il ripasso degli indirizzi che QuickNode non ha mai accettato. Il
+    // recupero principale lo fa `sync-address` quando il client ripassa i suoi
+    // indirizzi, ma quello aspetta che qualcuno apra l'applicazione: finche'
+    // aspetta, l'indirizzo non sta nella lista che i webhook interrogano, e una
+    // transazione in entrata non vista non si recupera dopo.
+    if (ripassoQuicknode.attivo()) {
+      cron.schedule(
+        ripassoQuicknode.pianificazione(),
+        async () => {
+          try {
+            await ripassoQuicknode.ripassa({ origine: "cron" });
+          } catch (errore) {
+            // Un'altra istanza ce l'ha: va bene cosi', la sua corsa fa lo
+            // stesso lavoro. Non e' un guasto e non merita una riga di errore.
+            if (errore instanceof LucchettoOccupato) {
+              return;
+            }
+            sysLogger.logToDb(
+              "SYSTEM_ERROR",
+              "quicknode.ripasso.failed",
+              { error: errore && errore.message ? errore.message : String(errore) },
+              "ERROR"
+            );
+          }
+        },
+        process.env.CRON_TIMEZONE ? { timezone: process.env.CRON_TIMEZONE } : undefined
+      );
+      console.log(
+        `Ripasso QuickNode attivo: pianificato "${ripassoQuicknode.pianificazione()}", ` +
+          `al piu' ${ripassoQuicknode.limiteConfigurato()} indirizzi per corsa`
       );
     }
   }

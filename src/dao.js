@@ -821,6 +821,51 @@ const updateAddressStatus = (userId, address, status) => {
 // un indirizzo registrato mentre QuickNode non rispondeva restava
 // `NOT-SYNCED` per sempre, quindi fuori dalla lista e invisibile ai webhook.
 // Questa e' la via per rimetterlo a posto quando il ritentativo riesce.
+// Gli indirizzi che QuickNode non ha mai accettato, per il ripasso notturno.
+//
+// DISTINCT perche' `tatumStatus` e' per riga e lo stesso indirizzo puo' stare
+// in piu' portafogli: nella copia di produzione 878 righe per 314 indirizzi, e
+// uno di loro compariva 179 volte. Registrarlo una volta basta.
+//
+// Senza filtro su `addressStatus`: quella colonna oggi oscilla, perche' il
+// client sincronizza un portafoglio per volta mentre la disattivazione agisce
+// su tutto il dispositivo. Filtrarci sopra salterebbe proprio gli indirizzi dei
+// portafogli non selezionati, cioe' quelli che il ripasso esiste per riprendere.
+const getAddressesToRegister = (limite) => {
+  const query = `SELECT DISTINCT address FROM addresses
+     WHERE tatumStatus IS NULL OR tatumStatus <> 'SYNCED'
+     LIMIT ?`;
+  const queryParams = [Number(limite)];
+  return new Promise((resolve, reject) => {
+    connection.query(query, queryParams, (error, results) => {
+      if (error) {
+        return reject(new Error("Failed to list addresses to register: " + error.message));
+      }
+      resolve(results);
+    });
+  });
+};
+
+// Segna registrato un indirizzo, su tutte le righe che lo portano.
+//
+// Non e' ristretta per dispositivo di proposito, al contrario di
+// `updateAddressTatumStatus`: li' si aggiorna la riga di un dispositivo dopo una
+// sua richiesta, qui si prende atto che un indirizzo e' nella lista di
+// QuickNode. Essere nella lista e' una proprieta' dell'indirizzo, non di chi lo
+// possiede, e la lista e' una sola per tutti.
+const setAddressRegistered = (address) => {
+  const query = `UPDATE addresses SET tatumStatus = 'SYNCED' WHERE address = ?`;
+  const queryParams = [address];
+  return new Promise((resolve, reject) => {
+    connection.query(query, queryParams, (error, results) => {
+      if (error) {
+        return reject(new Error("Failed to mark address as registered: " + error.message));
+      }
+      resolve(results);
+    });
+  });
+};
+
 const updateAddressTatumStatus = (userId, addressId, status) => {
   const query = `UPDATE addresses SET tatumStatus = ? WHERE id = ? AND id_utente = ?`;
   const queryParams = [status, addressId, userId];
@@ -2396,6 +2441,8 @@ module.exports = {
   deleteWallets,
 
   updateAddressTatumStatus,
+  getAddressesToRegister,
+  setAddressRegistered,
 
   updateDeviceLanguage,
   udpateDeviceToken,
