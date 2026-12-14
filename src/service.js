@@ -306,10 +306,15 @@ const convertCoinsToAmount = (coinType, coins, currency, coinRates) => {
 // sincronizzazione successiva se ne rioccupa.
 const SCADENZA_QUICKNODE_MS = 5000;
 
+// L'indirizzo del servizio di liste. Era scritto dentro la chiamata, e questo
+// rendeva impossibile collaudare la registrazione senza scrivere nella lista
+// dei clienti veri. Senza la variabile d'ambiente resta quello di sempre.
+const URL_LISTE_QUICKNODE_PREDEFINITO = "https://api.quicknode.com/kv/rest/v1/lists";
+
 const storeAddressInQuicknode = async (address) => {
   try {
     const response = await axios.post(
-      "https://api.quicknode.com/kv/rest/v1/lists",
+      process.env.QUICKNODE_LISTS_URL || URL_LISTE_QUICKNODE_PREDEFINITO,
       {
         key: "registered-addresses",
         items: [address],
@@ -322,6 +327,23 @@ const storeAddressInQuicknode = async (address) => {
     if (response.data.code === 200) {
       return true;
     }
+
+    // Trasporto a posto, rifiuto nel corpo. Di qui si usciva con `undefined` e
+    // senza scrivere niente: l'indirizzo restava NOT-SYNCED e "QuickNode ha
+    // detto di no" non lasciava traccia da nessuna parte. Gli altri cinque modi
+    // di fallire -- irraggiungibile, lento, chiave revocata, limite di
+    // frequenza, guasto loro -- sollevano e finiscono nel catch qui sotto.
+    sysLogger.logToDb(
+      "SYSTEM_ERROR",
+      "service.storeAddressInQuicknode.refused",
+      {
+        address,
+        code: response.data && response.data.code,
+        msg: (response.data && response.data.msg) ?? null,
+      },
+      "ERROR"
+    );
+    return false;
   } catch (error) {
     sysLogger.logToDb(
       "SYSTEM_ERROR",
